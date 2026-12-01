@@ -12,6 +12,7 @@ void guiBegin(Lcd7& lcd);
 void guiNewData(const AircraftSnapshot& snap);
 
 // Berührung an Bildschirmposition x/y (einmal pro Tippen aufrufen).
+// Der Button "Kalib." startet dabei die Touch-Kalibrierung.
 void guiTap(int x, int y);
 
 // Einmal pro Durchlauf von loop(): berechnet die aktuellen Positionen und zeichnet neu.

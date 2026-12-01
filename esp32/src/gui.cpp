@@ -6,26 +6,37 @@
 #include "config.h"
 #include "geo.h"
 #include "airlines.h"
+#include "touch.h"
 
-// ---------- Farben ----------
-constexpr uint16_t COL_BG     = rgb565(6, 12, 22);
-constexpr uint16_t COL_RING   = rgb565(30, 70, 90);
-constexpr uint16_t COL_RING2  = rgb565(18, 40, 55);
-constexpr uint16_t COL_TEXT   = rgb565(225, 232, 240);
-constexpr uint16_t COL_DIM    = rgb565(120, 140, 160);
-constexpr uint16_t COL_PANEL  = rgb565(14, 22, 34);
-constexpr uint16_t COL_ROW    = rgb565(24, 36, 52);
-constexpr uint16_t COL_SEL    = rgb565(255, 170, 0);
-constexpr uint16_t COL_BTN    = rgb565(30, 46, 66);
-constexpr uint16_t COL_ACCENT = rgb565(0, 150, 200);
-constexpr uint16_t COL_OK     = rgb565(0, 220, 120);
-constexpr uint16_t COL_WARN   = rgb565(255, 170, 0);
-constexpr uint16_t COL_ERR    = rgb565(240, 70, 60);
+// ---------- Farben (hoher Kontrast) ----------
+constexpr uint16_t COL_BG        = rgb565(0, 0, 0);
+constexpr uint16_t COL_RADAR_BG  = rgb565(0, 0, 40);
+constexpr uint16_t COL_RING      = rgb565(0, 150, 220);
+constexpr uint16_t COL_RING2     = rgb565(0, 0, 110);
+constexpr uint16_t COL_TEXT      = rgb565(255, 255, 255);
+constexpr uint16_t COL_DIM       = rgb565(0, 140, 210);
+constexpr uint16_t COL_PANEL     = rgb565(0, 0, 40);
+constexpr uint16_t COL_ROW       = rgb565(0, 0, 100);
+constexpr uint16_t COL_ROW_SEL   = rgb565(0, 0, 165);
+constexpr uint16_t COL_SEL       = rgb565(255, 255, 255);
+constexpr uint16_t COL_BTN       = rgb565(0, 0, 100);
+constexpr uint16_t COL_ACCENT    = rgb565(0, 220, 255);
+constexpr uint16_t COL_OK        = rgb565(0, 255, 0);
+constexpr uint16_t COL_WARN      = rgb565(255, 170, 0);
+constexpr uint16_t COL_ERR       = rgb565(255, 60, 50);
+
+// 5 Höhenstufen
+constexpr uint16_t COL_ALT_LOW   = rgb565(255, 255, 255);  // < 5.000 ft
+constexpr uint16_t COL_ALT_MID1  = rgb565(0, 255, 110);    // 5.000..14.999 ft
+constexpr uint16_t COL_ALT_MID2  = rgb565(0, 255, 0);      // 15.000..24.999 ft
+constexpr uint16_t COL_ALT_HIGH  = rgb565(0, 220, 255);    // 25.000..34.999 ft
+constexpr uint16_t COL_ALT_CRZ   = rgb565(0, 110, 255);    // >= 35.000 ft
 
 // ---------- Layout ----------
-constexpr int RADAR_W = 480;                // Radarfläche: x 0..479, y 0..479
+constexpr int RADAR_W = 480;
 constexpr int RADAR_CX = 240, RADAR_CY = 240, RADAR_R = 225;
 constexpr int PANEL_X = 480, PANEL_W = 320;
+constexpr int CAL_BTN_X = PANEL_X + 168, CAL_BTN_Y = 8, CAL_BTN_W = 96, CAL_BTN_H = 32;
 constexpr int BTN_Y = 52, BTN_H = 44, BTN_W = 72, BTN_STEP = 78;
 constexpr int ROW_Y = 112, ROW_H = 48, ROW_STEP = 52, ROW_COUNT = 5;
 constexpr int CARD_Y = 380;
@@ -48,9 +59,11 @@ static uint32_t         lastPanel = 0;
 static float rangeKm() { return RANGES[rangeIdx]; }
 
 static uint16_t altColor(int altFt) {
-  if (altFt < 10000) return rgb565(255, 200, 0);      // tief: gelb
-  if (altFt < 25000) return rgb565(0, 220, 120);      // mittel: grün
-  return rgb565(0, 200, 255);                          // hoch: cyan
+  if (altFt < 5000)  return COL_ALT_LOW;
+  if (altFt < 15000) return COL_ALT_MID1;
+  if (altFt < 25000) return COL_ALT_MID2;
+  if (altFt < 35000) return COL_ALT_HIGH;
+  return COL_ALT_CRZ;
 }
 
 static const char* labelOf(const Aircraft& a) {
@@ -103,6 +116,12 @@ static void rotPoint(float lx, float ly, float c, float s, int cx, int cy, int16
 static void drawPlane(Stripe& g, int cx, int cy, float hdgDeg, uint16_t col) {
   const float h = hdgDeg * DEG_TO_RAD;
   const float c = cosf(h), s = sinf(h);
+
+  // Kursvektor: Linie in Flugrichtung
+  int16_t vxp, vyp;
+  rotPoint(0, -34, c, s, cx, cy, vxp, vyp);
+  g.drawLine(cx, cy, vxp, vyp, col);
+
   // Umriss aus Dreiecken, die Nase zeigt bei Kurs 0 nach oben
   static const float T[][6] = {
     {0, -13,   3, 7,  -3, 7},   // Rumpf
@@ -121,6 +140,8 @@ static void drawPlane(Stripe& g, int cx, int cy, float hdgDeg, uint16_t col) {
 }
 
 static void radarScene(Stripe& g) {
+  g.fillCircle(RADAR_CX, RADAR_CY, RADAR_R, COL_RADAR_BG);
+
   // Ringe und Achsen
   for (int i = 1; i <= 4; i++) {
     g.drawCircle(RADAR_CX, RADAR_CY, RADAR_R * i / 4, i == 4 ? COL_RING : COL_RING2);
@@ -128,26 +149,39 @@ static void radarScene(Stripe& g) {
   g.drawFastHLine(RADAR_CX - RADAR_R, RADAR_CY, 2 * RADAR_R, COL_RING2);
   g.drawFastVLine(RADAR_CX, RADAR_CY - RADAR_R, 2 * RADAR_R, COL_RING2);
 
-  // Beschriftung der Ringe in km
+  // Beschriftung der inneren Ringe in km
   g.setFont(&FreeSans9pt7b);
   g.setTextColor(COL_DIM);
-  for (int i = 1; i <= 4; i++) {
+  for (int i = 1; i <= 3; i++) {
     const int y = RADAR_CY - RADAR_R * i / 4;
     if (!g.overlaps(y - 18, 22)) continue;
     g.setCursor(RADAR_CX + 5, y - 3);
     g.printf("%d", (int)(rangeKm() * i / 4));
   }
 
-  // Nordmarke
+  // Himmelsrichtungen
   g.setFont(&FreeSansBold12pt7b);
-  g.setTextColor(COL_TEXT);
+  g.setTextColor(COL_ACCENT);
   if (g.overlaps(RADAR_CY - RADAR_R + 4, 24)) {
     g.setCursor(RADAR_CX - 8, RADAR_CY - RADAR_R + 24);
     g.print("N");
   }
+  g.setFont(&FreeSans9pt7b);
+  g.setTextColor(COL_DIM);
+  if (g.overlaps(RADAR_CY + RADAR_R - 22, 20)) {
+    g.setCursor(RADAR_CX - 6, RADAR_CY + RADAR_R - 8);
+    g.print("S");
+  }
+  if (g.overlaps(RADAR_CY - 8, 18)) {
+    g.setCursor(RADAR_CX + RADAR_R - 18, RADAR_CY + 5);
+    g.print("O");
+    g.setCursor(RADAR_CX - RADAR_R + 6, RADAR_CY + 5);
+    g.print("W");
+  }
 
   // Standort
   g.fillCircle(RADAR_CX, RADAR_CY, 4, COL_TEXT);
+  g.drawCircle(RADAR_CX, RADAR_CY, 7, COL_ACCENT);
 
   // Flugzeuge
   g.setFont(&FreeSans9pt7b);
@@ -157,12 +191,15 @@ static void radarScene(Stripe& g) {
     planePos(i, px, py);
     const int dx = px - RADAR_CX, dy = py - RADAR_CY;
     if (dx * dx + dy * dy > RADAR_R * RADAR_R) continue;     // außerhalb des Radars
-    if (!g.overlaps(py - 26, 52)) continue;                  // berührt diesen Streifen nicht
+    if (!g.overlaps(py - 40, 80)) continue;                  // berührt diesen Streifen nicht
+
     const uint16_t col = altColor(a.alt);
     drawPlane(g, px, py, a.hdg, col);
-    g.setTextColor(col);
-    g.setCursor(px + 18, py + 5);
+
+    g.setTextColor(i == selIdx ? COL_SEL : col);
+    g.setCursor(px + 16, py + 5);
     g.print(labelOf(a));
+
     if (i == selIdx) {
       g.drawCircle(px, py, 20, COL_SEL);
       g.drawCircle(px, py, 21, COL_SEL);
@@ -187,6 +224,7 @@ static void printCentered(Stripe& g, int cx, int y, const char* s) {
 
 static void panelScene(Stripe& g) {
   g.fillRect(PANEL_X, 0, PANEL_W, LCD_H, COL_PANEL);
+  g.drawFastVLine(PANEL_X, 0, LCD_H, COL_RING);
 
   // Titel
   g.setFont(&FreeSansBold12pt7b);
@@ -194,37 +232,47 @@ static void panelScene(Stripe& g) {
   g.setCursor(PANEL_X + 12, 32);
   g.print("Flugradar");
 
-  // Status: Punkt und kurzer Text (rot = Fehler, orange = Daten veraltet, grün = in Ordnung)
+  // Kalibrier-Button
+  g.fillRoundRect(CAL_BTN_X, CAL_BTN_Y, CAL_BTN_W, CAL_BTN_H, 6, COL_BTN);
+  g.drawRoundRect(CAL_BTN_X, CAL_BTN_Y, CAL_BTN_W, CAL_BTN_H, 6, COL_RING);
+  g.setFont(&FreeSans9pt7b);
+  g.setTextColor(COL_TEXT);
+  printCentered(g, CAL_BTN_X + CAL_BTN_W / 2, CAL_BTN_Y + CAL_BTN_H / 2 + 5, "Kalib.");
+
+  // Status: Punkt oben rechts, kurzer Text neben der Listenüberschrift
+  // (grün = in Ordnung, orange = Daten veraltet, rot = keine Verbindung)
   uint16_t dot = COL_OK;
   const char* status = nullptr;
   if (snap.error) {
     dot = COL_ERR;
-    status = (strncmp(snap.error, "Verbinde", 8) == 0) ? "Verbinde WLAN..." : "Keine Verbindung";
+    status = (strncmp(snap.error, "Verbinde", 8) == 0) ? "Verbinde..." : "Offline";
   } else if (ageSec > STALE_DATA_S) {
     dot = COL_WARN;
-    status = "Daten veraltet";
+    status = "veraltet";
   }
   g.fillCircle(PANEL_X + PANEL_W - 20, 22, 7, dot);
-  if (status) {
-    g.setFont(&FreeSans9pt7b);
-    g.setTextColor(dot);
-    printRight(g, PANEL_X + PANEL_W - 34, 27, status);
-  }
 
   // Radius-Tasten
   g.setFont(&FreeSans9pt7b);
   for (int i = 0; i < 4; i++) {
     const int x = PANEL_X + 8 + i * BTN_STEP;
-    g.fillRoundRect(x, BTN_Y, BTN_W, BTN_H, 8, i == rangeIdx ? COL_ACCENT : COL_BTN);
+    const bool active = (i == rangeIdx);
+    g.fillRoundRect(x, BTN_Y, BTN_W, BTN_H, 8, active ? COL_ACCENT : COL_BTN);
+    if (!active) g.drawRoundRect(x, BTN_Y, BTN_W, BTN_H, 8, COL_RING);
     char buf[12];
     snprintf(buf, sizeof(buf), "%d km", (int)RANGES[i]);
-    g.setTextColor(COL_TEXT);
+    g.setTextColor(active ? COL_BG : COL_TEXT);
     printCentered(g, x + BTN_W / 2, BTN_Y + BTN_H / 2 + 6, buf);
   }
 
+  // Listenüberschrift mit Status
   g.setTextColor(COL_DIM);
   g.setCursor(PANEL_X + 12, ROW_Y - 8);
   g.printf("Naechste Flugzeuge (%d)", snap.count);
+  if (status) {
+    g.setTextColor(dot);
+    printRight(g, PANEL_X + PANEL_W - 12, ROW_Y - 8, status);
+  }
 
   // Liste, nach Entfernung sortiert
   if (snap.count == 0) {
@@ -237,17 +285,20 @@ static void panelScene(Stripe& g) {
     const Aircraft& a = snap.ac[i];
     const int y = ROW_Y + r * ROW_STEP;
     const bool sel = (i == selIdx);
+    const uint16_t aCol = altColor(a.alt);
+
     g.fillRoundRect(PANEL_X + 8, y, PANEL_W - 16, ROW_H, 6, sel ? COL_SEL : COL_ROW);
-    if (sel) g.fillRoundRect(PANEL_X + 11, y + 3, PANEL_W - 22, ROW_H - 6, 4, COL_ROW);
+    if (sel) g.fillRoundRect(PANEL_X + 10, y + 2, PANEL_W - 20, ROW_H - 4, 5, COL_ROW_SEL);
+    g.fillRoundRect(PANEL_X + 12, y + 6, 5, ROW_H - 12, 2, aCol);   // Höhenfarbe
 
     g.setFont(&FreeSansBold12pt7b);
-    g.setTextColor(altColor(a.alt));
-    g.setCursor(PANEL_X + 18, y + 22);
+    g.setTextColor(aCol);
+    g.setCursor(PANEL_X + 24, y + 22);
     g.print(labelOf(a));
 
     g.setFont(&FreeSans9pt7b);
-    g.setTextColor(COL_DIM);
-    g.setCursor(PANEL_X + 18, y + 41);
+    g.setTextColor(COL_TEXT);
+    g.setCursor(PANEL_X + 24, y + 41);
     const char* airline = airlineName(a.call);
     if (airline) g.print(airline); else g.printf("Hex %s", a.hex);
 
@@ -258,33 +309,41 @@ static void panelScene(Stripe& g) {
     snprintf(flText, sizeof(flText), "FL%03d", fl);
     snprintf(dText, sizeof(dText), "%d km", (int)lroundf(vd[i]));
     g.setTextColor(COL_TEXT);
-    printRight(g, PANEL_X + PANEL_W - 18, y + 22, flText);
+    printRight(g, PANEL_X + PANEL_W - 16, y + 22, flText);
     g.setTextColor(COL_DIM);
-    printRight(g, PANEL_X + PANEL_W - 18, y + 41, dText);
+    printRight(g, PANEL_X + PANEL_W - 16, y + 41, dText);
   }
 
   // Detailkarte des ausgewählten Flugzeugs
   g.fillRoundRect(PANEL_X + 8, CARD_Y, PANEL_W - 16, 92, 8, COL_ROW);
   if (selIdx >= 0) {
     const Aircraft& a = snap.ac[selIdx];
+    const uint16_t aCol = altColor(a.alt);
+    g.drawRoundRect(PANEL_X + 8, CARD_Y, PANEL_W - 16, 92, 8, COL_SEL);
+    g.fillRoundRect(PANEL_X + 12, CARD_Y + 8, 5, 76, 2, aCol);
+
     g.setFont(&FreeSansBold12pt7b);
     g.setTextColor(COL_SEL);
-    g.setCursor(PANEL_X + 18, CARD_Y + 26);
+    g.setCursor(PANEL_X + 24, CARD_Y + 26);
     g.print(labelOf(a));
+
     g.setFont(&FreeSans9pt7b);
-    g.setTextColor(COL_TEXT);
-    g.setCursor(PANEL_X + 18, CARD_Y + 46);
+    g.setTextColor(aCol);
     const char* airline = airlineName(a.call);
-    if (airline) g.print(airline); else g.printf("Hex %s", a.hex);
-    g.setCursor(PANEL_X + 18, CARD_Y + 66);
-    g.printf("Hoehe %d ft   Speed %d kn", a.alt, a.spd);
-    g.setCursor(PANEL_X + 18, CARD_Y + 84);
-    g.printf("Kurs %d Grad   Dist. %d km", (int)a.hdg, (int)lroundf(vd[selIdx]));
+    char hexText[16];
+    if (!airline) { snprintf(hexText, sizeof(hexText), "Hex %s", a.hex); airline = hexText; }
+    printRight(g, PANEL_X + PANEL_W - 16, CARD_Y + 24, airline);
+
+    g.setTextColor(COL_TEXT);
+    g.setCursor(PANEL_X + 24, CARD_Y + 52);
+    g.printf("Hoehe: %d ft   Speed: %d kn", a.alt, a.spd);
+    g.setCursor(PANEL_X + 24, CARD_Y + 76);
+    g.printf("Kurs: %03d Grad   Dist.: %d km", (int)a.hdg, (int)lroundf(vd[selIdx]));
   } else {
+    g.drawRoundRect(PANEL_X + 8, CARD_Y, PANEL_W - 16, 92, 8, COL_RING);
     g.setFont(&FreeSans9pt7b);
     g.setTextColor(COL_DIM);
-    g.setCursor(PANEL_X + 18, CARD_Y + 50);
-    g.print("Flugzeug antippen");
+    printCentered(g, PANEL_X + PANEL_W / 2, CARD_Y + 50, "Flugzeug auf Radar/Liste antippen");
   }
 }
 
@@ -312,6 +371,14 @@ static void selectAircraft(int i) {
 }
 
 void guiTap(int x, int y) {
+  // Kalibrier-Button
+  if (x >= CAL_BTN_X && x < CAL_BTN_X + CAL_BTN_W && y >= CAL_BTN_Y && y < CAL_BTN_Y + CAL_BTN_H) {
+    Serial.println("Touch-Kalibrierung über Display-Button gestartet.");
+    touchCalibrate(*lcd);
+    lcd->fillRect(0, 0, LCD_W, LCD_H, COL_BG);   // die Kalibrierung hat den Bildschirm überschrieben
+    panelDirty = true;
+    return;
+  }
   // Radius-Tasten
   for (int i = 0; i < 4; i++) {
     const int bx = PANEL_X + 8 + i * BTN_STEP;
