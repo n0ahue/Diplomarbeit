@@ -8,3 +8,7 @@ void dataSourceInit();
 // Rückgabe: true bei Erfolg.
 // Aktuell: WLAN-Test per HTTP-GET. Später: W5500-Ethernet statt WLAN.
 bool fetchAircraftJson(char* buf, size_t len);
+
+// Baut die Verbindung neu auf (WLAN trennen und neu verbinden).
+// Wird vom Netzwerk-Task aufgerufen, wenn der Abruf dauerhaft fehlschlägt.
+void dataSourceReset();

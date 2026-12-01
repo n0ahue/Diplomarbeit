@@ -67,6 +67,7 @@ static bool simulateJson(char* buf, size_t len) {
 static bool wifiConnect(uint32_t timeoutMs) {
   if (WiFi.status() == WL_CONNECTED) return true;
   WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   const uint32_t t0 = millis();
   while (WiFi.status() != WL_CONNECTED && (millis() - t0) < timeoutMs) {
@@ -82,6 +83,13 @@ static bool wifiConnect(uint32_t timeoutMs) {
 
 void dataSourceInit() {
   if (!USE_SIMULATION && !USE_SAMPLE_DATA) wifiConnect(10000);
+}
+
+void dataSourceReset() {
+  if (USE_SIMULATION || USE_SAMPLE_DATA) return;
+  WiFi.disconnect(true);
+  delay(200);
+  wifiConnect(10000);
 }
 
 bool fetchAircraftJson(char* buf, size_t len) {

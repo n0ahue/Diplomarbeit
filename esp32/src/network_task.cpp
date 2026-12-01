@@ -1,6 +1,7 @@
 #include "network_task.h"
 #include "data_source.h"
 #include "config.h"
+#include "watchdog.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
@@ -8,6 +9,10 @@
 // Erst nach so vielen Fehlversuchen in Folge wird ein Fehler angezeigt;
 // bis dahin bleiben die letzten Daten stehen (kurze Aussetzer fallen nicht auf).
 constexpr int FAILS_BEFORE_ERROR = 3;
+
+// Stufen der Selbstheilung bei dauerhaftem Ausfall (1 Fehlversuch ~ 1-4 s):
+constexpr int RECONNECT_EVERY_FAILS = 15;   // alle 15 Fehlversuche die Verbindung neu aufbauen
+constexpr int RESTART_AFTER_FAILS   = 300;  // nach 300 Fehlversuchen den ESP32 neu starten
 
 static SemaphoreHandle_t   mutex;
 static AircraftSnapshot    shared;   // gemeinsamer Stand, nur mit Mutex benutzen
@@ -18,9 +23,11 @@ static void networkTask(void*) {
   int fails = 0;
   int lastCount = -1;
 
-  dataSourceInit();   // WLAN verbinden: darf hier ruhig dauern
+  dataSourceInit();   // WLAN verbinden: darf hier ruhig dauern (noch nicht überwacht)
+  watchdogAddThisTask();
 
   for (;;) {
+    watchdogFeed();
     const char* err = nullptr;
     int n = 0;
 
@@ -38,6 +45,16 @@ static void networkTask(void*) {
         shared.error = err;
         shared.version++;
         xSemaphoreGive(mutex);
+      }
+      if (fails % RECONNECT_EVERY_FAILS == 0) {
+        Serial.println("Verbindung wird neu aufgebaut...");
+        dataSourceReset();
+        watchdogFeed();
+      }
+      if (fails >= RESTART_AFTER_FAILS) {
+        Serial.println("Dauerhaft keine Daten - Neustart");
+        delay(100);
+        ESP.restart();
       }
     } else {
       fails = 0;

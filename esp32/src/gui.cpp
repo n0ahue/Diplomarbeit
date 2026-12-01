@@ -7,6 +7,8 @@
 #include "geo.h"
 #include "airlines.h"
 #include "touch.h"
+#include <Preferences.h>
+#include "watchdog.h"
 
 // ---------- Farben (hoher Kontrast) ----------
 constexpr uint16_t COL_BG        = rgb565(0, 0, 0);
@@ -22,8 +24,8 @@ constexpr uint16_t COL_SEL       = rgb565(255, 255, 255);
 constexpr uint16_t COL_BTN       = rgb565(0, 0, 100);
 constexpr uint16_t COL_ACCENT    = rgb565(0, 220, 255);
 constexpr uint16_t COL_OK        = rgb565(0, 255, 0);
-constexpr uint16_t COL_WARN      = rgb565(255, 170, 0);
-constexpr uint16_t COL_ERR       = rgb565(255, 60, 50);
+constexpr uint16_t COL_WARN      = rgb565(0, 255, 255);   // Display hat kein Rot: Warnung = Cyan
+constexpr uint16_t COL_ERR       = rgb565(255, 255, 255); // Display hat kein Rot: Fehler = Weiss
 
 // 5 Höhenstufen
 constexpr uint16_t COL_ALT_LOW   = rgb565(255, 255, 255);  // < 5.000 ft
@@ -37,8 +39,8 @@ constexpr int RADAR_W = 480;
 constexpr int RADAR_CX = 240, RADAR_CY = 240, RADAR_R = 225;
 constexpr int PANEL_X = 480, PANEL_W = 320;
 constexpr int CAL_BTN_X = PANEL_X + 168, CAL_BTN_Y = 8, CAL_BTN_W = 96, CAL_BTN_H = 32;
-constexpr int BTN_Y = 52, BTN_H = 44, BTN_W = 72, BTN_STEP = 78;
-constexpr int ROW_Y = 112, ROW_H = 48, ROW_STEP = 52, ROW_COUNT = 5;
+constexpr int BTN_Y = 50, BTN_H = 40, BTN_W = 72, BTN_STEP = 78;
+constexpr int ROW_Y = 124, ROW_H = 46, ROW_STEP = 50, ROW_COUNT = 5;
 constexpr int CARD_Y = 380;
 
 // Radien der vier Tasten (km) und die beim Start gewählte Taste
@@ -245,7 +247,7 @@ static void panelScene(Stripe& g) {
   const char* status = nullptr;
   if (snap.error) {
     dot = COL_ERR;
-    status = (strncmp(snap.error, "Verbinde", 8) == 0) ? "Verbinde..." : "Offline";
+    status = (strncmp(snap.error, "Verbinde", 8) == 0) ? "Warte..." : "Offline";
   } else if (ageSec > STALE_DATA_S) {
     dot = COL_WARN;
     status = "veraltet";
@@ -298,7 +300,7 @@ static void panelScene(Stripe& g) {
 
     g.setFont(&FreeSans9pt7b);
     g.setTextColor(COL_TEXT);
-    g.setCursor(PANEL_X + 24, y + 41);
+    g.setCursor(PANEL_X + 24, y + 39);
     const char* airline = airlineName(a.call);
     if (airline) g.print(airline); else g.printf("Hex %s", a.hex);
 
@@ -350,10 +352,17 @@ static void panelScene(Stripe& g) {
 // ---------- Öffentliche Funktionen ----------
 void guiBegin(Lcd7& l) {
   lcd = &l;
+
+  // Gespeicherten Radius laden (Standard: 100 km = Index 2)
+  Preferences prefs;
+  prefs.begin("flightscanr", true);            // true = nur lesen
+  const int saved = prefs.getUChar("range", 2);
+  prefs.end();
+  rangeIdx = (saved >= 0 && saved < 4) ? saved : 2;
+
   lcd->fillRect(0, 0, LCD_W, LCD_H, COL_BG);
   panelDirty = true;
 }
-
 void guiNewData(const AircraftSnapshot& s) {
   snap = s;
   panelDirty = true;
@@ -374,7 +383,9 @@ void guiTap(int x, int y) {
   // Kalibrier-Button
   if (x >= CAL_BTN_X && x < CAL_BTN_X + CAL_BTN_W && y >= CAL_BTN_Y && y < CAL_BTN_Y + CAL_BTN_H) {
     Serial.println("Touch-Kalibrierung über Display-Button gestartet.");
+    watchdogSuspend();                           // Kalibrierung dauert länger als der Watchdog-Timeout
     touchCalibrate(*lcd);
+    watchdogResume();
     lcd->fillRect(0, 0, LCD_W, LCD_H, COL_BG);   // die Kalibrierung hat den Bildschirm überschrieben
     panelDirty = true;
     return;
@@ -383,7 +394,13 @@ void guiTap(int x, int y) {
   for (int i = 0; i < 4; i++) {
     const int bx = PANEL_X + 8 + i * BTN_STEP;
     if (x >= bx && x < bx + BTN_W && y >= BTN_Y && y < BTN_Y + BTN_H) {
-      rangeIdx = i;
+      if (rangeIdx != i) {                       // nur bei echter Änderung schreiben
+        rangeIdx = i;
+        Preferences prefs;
+        prefs.begin("flightscanr", false);       // false = schreiben
+        prefs.putUChar("range", (uint8_t)i);
+        prefs.end();
+      }
       panelDirty = true;
       Serial.printf("Radius: %d km\n", (int)RANGES[i]);
       return;
