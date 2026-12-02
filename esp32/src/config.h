@@ -31,7 +31,7 @@ constexpr uint32_t WDT_TIMEOUT_S = 20;    // so lange darf ein Task "stumm" sein
 
 // ---------- Ethernet (W5500) ----------
 constexpr bool USE_ETHERNET = true;     // true = W5500, false = WLAN
-constexpr int  ETH_CS_PIN   = 48;       // CS-Pin des W5500 (anpassen, falls du einen anderen nimmst)
+constexpr int  ETH_CS_PIN   = 36;       // CS-Pin des W5500 (anpassen, falls du einen anderen nimmst)
 constexpr int  ETH_RST_PIN  = -1;       // -1 = RST nicht angeschlossen
 constexpr int  ETH_SCK = 12, ETH_MISO = 13, ETH_MOSI = 11;
 #define ETH_MY_IP  192,168,50,2         // IP des ESP32
