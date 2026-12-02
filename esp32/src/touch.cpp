@@ -11,7 +11,8 @@ static const uint8_t T_MOSI = 11;
 static const uint8_t T_CS   = 10;
 static const int     MARGIN = 35;
 
-static SPIClass    touchSPI(HSPI);
+// Gemeinsamer SPI-Bus mit dem W5500: das globale SPI-Objekt wird von beiden benutzt
+#define touchSPI SPI
 static Preferences prefs;
 
 // Affine Kalibrierparameter:
@@ -273,7 +274,7 @@ void touchCalibrate(Lcd7& lcd) {
 void touchBegin(Lcd7& lcd) {
   pinMode(T_CS, OUTPUT);
   digitalWrite(T_CS, HIGH);
-  touchSPI.begin(T_CLK, T_MISO, T_MOSI, T_CS);
+  touchSPI.begin(T_CLK, T_MISO, T_MOSI, -1);   // CS schalten wir selbst
   prefs.begin("touch", false);
 
   const bool saved = prefs.getBool("ok5", false);

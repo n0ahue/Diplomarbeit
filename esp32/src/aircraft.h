@@ -5,9 +5,12 @@
 struct Aircraft {
   char  hex[7];
   char  call[9];
-  int   alt;      // ft
-  int   spd;      // kn
-  float hdg;      // Grad
+  int   alt;       // ft
+  int   spd;       // kn   (nur gültig, wenn hasSpd)
+  float hdg;       // Grad (nur gültig, wenn hasHdg)
+  bool  hasSpd;    // Geschwindigkeit bekannt?
+  bool  hasHdg;    // Kurs bekannt?
+  float age;       // Sekunden seit der letzten echten Positionsmeldung
   float lat, lon;
 };
 

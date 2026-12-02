@@ -8,6 +8,7 @@
 #include "airlines.h"
 #include "touch.h"
 #include <Preferences.h>
+#include "tracker.h"
 #include "watchdog.h"
 
 // ---------- Farben (hoher Kontrast) ----------
@@ -49,10 +50,12 @@ static int rangeIdx = 2;
 
 // ---------- Zustand ----------
 static Lcd7*            lcd = nullptr;
-static AircraftSnapshot snap;                 // letzte Daten vom Netzwerk-Task
+static AircraftSnapshot snap;                 // letzte Daten vom Netzwerk-Task (für Status)
+static TrackView        view[MAX_AC];         // geglättete Anzeigezustände vom Tracker
+static int              viewCount = 0;
 static float            vx[MAX_AC], vy[MAX_AC], vd[MAX_AC];   // aktuelle Position (km Ost/Nord) und Entfernung
 static int              order[MAX_AC];        // Flugzeuge nach Entfernung sortiert
-static int              selIdx = -1;          // Index in snap.ac, -1 = keines
+static int              selIdx = -1;          // Index in view, -1 = keines
 static char             selHex[7] = "";       // merkt sich das Flugzeug über Datenupdates hinweg
 static float            ageSec = 0;           // Alter der Daten in Sekunden
 static bool             panelDirty = true;
@@ -68,27 +71,23 @@ static uint16_t altColor(int altFt) {
   return COL_ALT_CRZ;
 }
 
-static const char* labelOf(const Aircraft& a) {
+static const char* labelOf(const TrackView& a) {
   return strcmp(a.call, "N/A") == 0 ? a.hex : a.call;
 }
 
 // ---------- Berechnung ----------
 static void updateView() {
   ageSec = (millis() - snap.lastDataMs) / 1000.0f;
-  float dt = (ageSec > MAX_EXTRAPOLATION_S ? MAX_EXTRAPOLATION_S : ageSec) * TIME_SCALE;
 
-  for (int i = 0; i < snap.count; i++) {
-    const Aircraft& a = snap.ac[i];
-    // Position entlang Kurs und Geschwindigkeit fortschreiben (flüssige Bewegung zwischen Updates)
-    const float dKm = a.spd * 0.000514444f * dt;
-    const float h = a.hdg * DEG_TO_RAD;
-    const float lat = a.lat + cosf(h) * dKm / 111.0f;
-    const float lon = a.lon + sinf(h) * dKm / (111.0f * cosf(a.lat * DEG_TO_RAD));
-    offsetsKm(lat, lon, vx[i], vy[i]);
-    vd[i] = sqrtf(vx[i] * vx[i] + vy[i] * vy[i]);
+  // Der Tracker liefert ruckelfreie Positionen (Fortschreibung + weiche Korrektur)
+  viewCount = trackerGet(view, MAX_AC, millis(), TIME_SCALE);
+  for (int i = 0; i < viewCount; i++) {
+    vx[i] = view[i].x;
+    vy[i] = view[i].y;
+    vd[i] = view[i].dist;
     order[i] = i;
   }
-  for (int i = 1; i < snap.count; i++) {              // nach Entfernung sortieren
+  for (int i = 1; i < viewCount; i++) {                // nach Entfernung sortieren
     int k = order[i], j = i - 1;
     while (j >= 0 && vd[order[j]] > vd[k]) { order[j + 1] = order[j]; j--; }
     order[j + 1] = k;
@@ -97,8 +96,8 @@ static void updateView() {
   // Ausgewähltes Flugzeug über den Hex-Code wiederfinden
   selIdx = -1;
   if (selHex[0]) {
-    for (int i = 0; i < snap.count; i++) {
-      if (strcmp(snap.ac[i].hex, selHex) == 0) { selIdx = i; break; }
+    for (int i = 0; i < viewCount; i++) {
+      if (strcmp(view[i].hex, selHex) == 0) { selIdx = i; break; }
     }
     if (selIdx < 0) { selHex[0] = 0; panelDirty = true; }   // Flugzeug nicht mehr da
   }
@@ -187,15 +186,16 @@ static void radarScene(Stripe& g) {
 
   // Flugzeuge
   g.setFont(&FreeSans9pt7b);
-  for (int i = 0; i < snap.count; i++) {
-    const Aircraft& a = snap.ac[i];
+  for (int i = 0; i < viewCount; i++) {
+    const TrackView& a = view[i];
     int px, py;
     planePos(i, px, py);
     const int dx = px - RADAR_CX, dy = py - RADAR_CY;
     if (dx * dx + dy * dy > RADAR_R * RADAR_R) continue;     // außerhalb des Radars
     if (!g.overlaps(py - 40, 80)) continue;                  // berührt diesen Streifen nicht
 
-    const uint16_t col = altColor(a.alt);
+    // Ohne frische Position (länger als TRACK_STALE_S) wird das Flugzeug gedimmt gezeichnet
+    const uint16_t col = (a.ageS > TRACK_STALE_S) ? COL_DIM : altColor(a.alt);
     drawPlane(g, px, py, a.hdg, col);
 
     g.setTextColor(i == selIdx ? COL_SEL : col);
@@ -270,21 +270,21 @@ static void panelScene(Stripe& g) {
   // Listenüberschrift mit Status
   g.setTextColor(COL_DIM);
   g.setCursor(PANEL_X + 12, ROW_Y - 8);
-  g.printf("Naechste Flugzeuge (%d)", snap.count);
+  g.printf("Naechste Flugzeuge (%d)", viewCount);
   if (status) {
     g.setTextColor(dot);
     printRight(g, PANEL_X + PANEL_W - 12, ROW_Y - 8, status);
   }
 
   // Liste, nach Entfernung sortiert
-  if (snap.count == 0) {
+  if (viewCount == 0) {
     g.setTextColor(COL_DIM);
     g.setCursor(PANEL_X + 18, ROW_Y + 40);
     g.print("Keine Flugzeuge in Reichweite");
   }
-  for (int r = 0; r < snap.count && r < ROW_COUNT; r++) {
+  for (int r = 0; r < viewCount && r < ROW_COUNT; r++) {
     const int i = order[r];
-    const Aircraft& a = snap.ac[i];
+    const TrackView& a = view[i];
     const int y = ROW_Y + r * ROW_STEP;
     const bool sel = (i == selIdx);
     const uint16_t aCol = altColor(a.alt);
@@ -319,7 +319,7 @@ static void panelScene(Stripe& g) {
   // Detailkarte des ausgewählten Flugzeugs
   g.fillRoundRect(PANEL_X + 8, CARD_Y, PANEL_W - 16, 92, 8, COL_ROW);
   if (selIdx >= 0) {
-    const Aircraft& a = snap.ac[selIdx];
+    const TrackView& a = view[selIdx];
     const uint16_t aCol = altColor(a.alt);
     g.drawRoundRect(PANEL_X + 8, CARD_Y, PANEL_W - 16, 92, 8, COL_SEL);
     g.fillRoundRect(PANEL_X + 12, CARD_Y + 8, 5, 76, 2, aCol);
@@ -365,6 +365,9 @@ void guiBegin(Lcd7& l) {
 }
 void guiNewData(const AircraftSnapshot& s) {
   snap = s;
+  if (!s.error) {                      // nur echte Daten an den Tracker; bei Fehlern fliegen die Spuren weiter
+    trackerUpdate(s.ac, s.count, s.lastDataMs);
+  }
   panelDirty = true;
 }
 
@@ -373,7 +376,7 @@ static void selectAircraft(int i) {
     selHex[0] = 0;
     selIdx = -1;
   } else {
-    strlcpy(selHex, snap.ac[i].hex, sizeof(selHex));
+    strlcpy(selHex, view[i].hex, sizeof(selHex));
     selIdx = i;
   }
   panelDirty = true;
@@ -407,7 +410,7 @@ void guiTap(int x, int y) {
     }
   }
   // Liste
-  for (int r = 0; r < snap.count && r < ROW_COUNT; r++) {
+  for (int r = 0; r < viewCount && r < ROW_COUNT; r++) {
     const int ry = ROW_Y + r * ROW_STEP;
     if (x >= PANEL_X + 8 && x < PANEL_X + PANEL_W - 8 && y >= ry && y < ry + ROW_H) {
       selectAircraft(order[r]);
@@ -415,7 +418,7 @@ void guiTap(int x, int y) {
     }
   }
   // Flugzeug im Radar
-  for (int i = 0; i < snap.count; i++) {
+  for (int i = 0; i < viewCount; i++) {
     int px, py;
     planePos(i, px, py);
     const int dx = x - px, dy = y - py;

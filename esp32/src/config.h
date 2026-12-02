@@ -28,3 +28,12 @@ constexpr float TIME_SCALE = USE_SIMULATION ? SIM_SPEEDUP : 1.0f;  // Simulation
 
 // ---------- Watchdog ----------
 constexpr uint32_t WDT_TIMEOUT_S = 20;    // so lange darf ein Task "stumm" sein, danach Neustart
+
+// ---------- Ethernet (W5500) ----------
+constexpr bool USE_ETHERNET = true;     // true = W5500, false = WLAN
+constexpr int  ETH_CS_PIN   = 48;       // CS-Pin des W5500 (anpassen, falls du einen anderen nimmst)
+constexpr int  ETH_RST_PIN  = -1;       // -1 = RST nicht angeschlossen
+constexpr int  ETH_SCK = 12, ETH_MISO = 13, ETH_MOSI = 11;
+#define ETH_MY_IP  192,168,50,2         // IP des ESP32
+#define ETH_PI_IP  192,168,50,1         // IP des Pi (Ethernet-Port)
+#define ETH_MASK   255,255,255,0

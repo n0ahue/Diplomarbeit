@@ -4,6 +4,12 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <math.h>
+#include <SPI.h>
+#include <Ethernet.h>
+#include <esp_system.h>
+#if __has_include(<esp_mac.h>)
+#include <esp_mac.h>
+#endif
 
 // ---------- Beispieldaten (USE_SAMPLE_DATA) ----------
 static const char* SAMPLE_JSON = R"({
@@ -63,6 +69,84 @@ static bool simulateJson(char* buf, size_t len) {
   return n < (int)len;
 }
 
+// ---------- Ethernet-Abruf vom Pi (W5500) ----------
+static bool ethReady = false;
+
+static bool ethStart() {
+  pinMode(ETH_CS_PIN, OUTPUT);
+  digitalWrite(ETH_CS_PIN, HIGH);                 // W5500 erst einmal abwählen
+  if (ETH_RST_PIN >= 0) {
+    pinMode(ETH_RST_PIN, OUTPUT);
+    digitalWrite(ETH_RST_PIN, LOW);  delay(50);
+    digitalWrite(ETH_RST_PIN, HIGH); delay(200);
+  }
+  // Gleicher Bus wie der Touch (SPI wird dort ebenfalls mit diesen Pins gestartet)
+  SPI.begin(ETH_SCK, ETH_MISO, ETH_MOSI, -1);
+  Ethernet.init(ETH_CS_PIN);
+
+  uint8_t mac[6];
+  esp_read_mac(mac, ESP_MAC_WIFI_STA);
+  mac[0] = (mac[0] & 0xFE) | 0x02;                // lokal verwaltete Unicast-MAC
+
+  Ethernet.begin(mac, IPAddress(ETH_MY_IP), IPAddress(ETH_PI_IP),
+                 IPAddress(ETH_PI_IP), IPAddress(ETH_MASK));
+
+  if (Ethernet.hardwareStatus() == EthernetNoHardware) {
+    Serial.println("W5500 nicht gefunden - Verkabelung und ETH_CS_PIN pruefen");
+    return false;
+  }
+  Serial.printf("W5500 gefunden, IP: %s\n", Ethernet.localIP().toString().c_str());
+  return true;
+}
+
+static bool fetchEthernet(char* buf, size_t len) {
+  if (!ethReady) ethReady = ethStart();
+  if (!ethReady) return false;
+
+  if (Ethernet.linkStatus() == LinkOFF) {
+    Serial.println("Kein Netzwerkkabel erkannt");
+    return false;
+  }
+
+  EthernetClient c;
+  c.setConnectionTimeout(3000);
+  if (!c.connect(IPAddress(ETH_PI_IP), PI_PORT)) {
+    Serial.println("Verbindung zum Pi fehlgeschlagen");
+    return false;
+  }
+  // HTTP/1.0: der Server antwortet ohne "chunked" und schliesst danach die Verbindung
+  c.print("GET " PI_PATH " HTTP/1.0\r\nHost: pi\r\nConnection: close\r\n\r\n");
+
+  const uint32_t t0 = millis();
+  uint32_t last4 = 0;
+  bool headerDone = false;
+  size_t n = 0;
+  uint8_t chunk[256];                              // Blöcke statt Byte für Byte: schont den gemeinsamen SPI-Bus
+  while ((c.connected() || c.available()) && millis() - t0 < 3000) {
+    const int avail = c.available();
+    if (avail <= 0) { delay(1); continue; }
+    const int got = c.read(chunk, avail > (int)sizeof(chunk) ? (int)sizeof(chunk) : avail);
+    if (got <= 0) continue;
+    for (int i = 0; i < got; i++) {
+      const char ch = (char)chunk[i];
+      if (!headerDone) {
+        last4 = (last4 << 8) | (uint8_t)ch;
+        if (last4 == 0x0D0A0D0Au) headerDone = true;   // Leerzeile = Ende der Header
+      } else if (n < len - 1) {
+        buf[n++] = ch;
+      }
+    }
+  }
+  c.stop();
+  buf[n] = '\0';
+
+  if (!headerDone || n == 0 || buf[0] != '{') {
+    Serial.println("Ungueltige Antwort vom Pi");
+    return false;
+  }
+  return true;
+}
+
 // ---------- WLAN-Abruf vom Pi ----------
 static bool wifiConnect(uint32_t timeoutMs) {
   if (WiFi.status() == WL_CONNECTED) return true;
@@ -82,11 +166,14 @@ static bool wifiConnect(uint32_t timeoutMs) {
 }
 
 void dataSourceInit() {
-  if (!USE_SIMULATION && !USE_SAMPLE_DATA) wifiConnect(10000);
+  if (USE_SIMULATION || USE_SAMPLE_DATA) return;
+  if (USE_ETHERNET) ethReady = ethStart();
+  else wifiConnect(10000);
 }
 
 void dataSourceReset() {
   if (USE_SIMULATION || USE_SAMPLE_DATA) return;
+  if (USE_ETHERNET) { ethReady = false; return; }   // wird beim nächsten Abruf neu gestartet
   WiFi.disconnect(true);
   delay(200);
   wifiConnect(10000);
@@ -100,6 +187,7 @@ bool fetchAircraftJson(char* buf, size_t len) {
     return true;
   }
 
+  if (USE_ETHERNET) return fetchEthernet(buf, len);
   if (!wifiConnect(3000)) return false;
 
   HTTPClient http;
