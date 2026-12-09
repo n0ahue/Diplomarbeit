@@ -2,8 +2,10 @@ import json
 import os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-# Pfad zur originalen readsb-Datenbank auf dem Pi
-READSB_JSON = "/run/readsb/aircraft.json"
+# Pfad zur Flugzeug-Datei (Format wie readsb). Standard: readsb.
+# Mit der Umgebungsvariable ADSB_JSON laesst sich z. B. der eigene Decoder einstellen:
+#   ADSB_JSON=/run/ownadsb/aircraft.json
+READSB_JSON = os.environ.get("ADSB_JSON", "/run/readsb/aircraft.json")
 PORT = 8080
 
 # Flugzeuge, deren letzte Positionsmeldung älter ist, werden nicht mehr gesendet.
