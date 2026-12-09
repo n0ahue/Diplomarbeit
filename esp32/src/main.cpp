@@ -20,8 +20,9 @@ void setup() {
   delay(500);
   Serial.println("\nFlightScanr 7\" gestartet");
   Serial.printf("Datenquelle: %s\n",
-                USE_SIMULATION ? "Simulation (Testflugzeuge)" :
-                USE_SAMPLE_DATA ? "feste Beispieldaten" : "Raspberry Pi per WLAN");
+                USE_SIMULATION  ? "Simulation (Testflugzeuge)" :
+                USE_SAMPLE_DATA ? "feste Beispieldaten" :
+                USE_ETHERNET    ? "Raspberry Pi per Ethernet (W5500)" : "Raspberry Pi per WLAN");
 
   lcd.begin();
   lcd.fillRect(0, 0, LCD_W, LCD_H, 0x0000);
