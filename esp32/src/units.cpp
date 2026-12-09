@@ -48,6 +48,10 @@ void fmtDistance(char* buf, size_t n, float km) {
   snprintf(buf, n, "%d %s", (int)lroundf(km / KM_PER_UNIT[current]), DIST_UNIT[current]);
 }
 
+void fmtDistanceDec(char* buf, size_t n, float km) {
+  snprintf(buf, n, "%.1f %s", km / KM_PER_UNIT[current], DIST_UNIT[current]);
+}
+
 void fmtAltLong(char* buf, size_t n, int ft) {
   if (current == UNITS_METRIC) {
     const int m10 = (int)lroundf(ft * M_PER_FT / 10.0f) * 10;   // auf 10 m gerundet

@@ -2,6 +2,7 @@
 #include <math.h>
 #include <Fonts/FreeSans9pt7b.h>
 #include <Fonts/FreeSansBold12pt7b.h>
+#include <Fonts/FreeSansBold18pt7b.h>
 #include "gui.h"
 #include "config.h"
 #include "geo.h"
@@ -51,13 +52,22 @@ constexpr int UNIT_X = 24, UNIT_Y = 118, UNIT_W = 240, UNIT_H = 96, UNIT_GAP = 1
 constexpr int PREVIEW_Y = 250;                                                      // Vorschau-Zeile
 constexpr int CALB_X = 24, CALB_Y = 310, CALB_W = 300, CALB_H = 64;                  // "Touch kalibrieren"
 
+// Detailseite (ganzer Bildschirm): 4 Zeilen x 2 Spalten mit Werten, rechts ein Kompass
+constexpr int DET_COL_X[2] = {24, 270};
+constexpr int DET_ROW_Y0 = 150, DET_ROW_STEP = 84;
+constexpr int COMPASS_CX = 655, COMPASS_CY = 305, COMPASS_R = 118;
+constexpr int DET_PILL_W = 92, DET_PILL_H = 26;                                       // "Details >" in der Karte
+constexpr uint32_t DETAIL_REFRESH_MS = 250;                                          // Detailseite 4x pro Sekunde
+
 // Welche der vier Radius-Tasten gewählt ist (die Werte hängen von der Einheit ab, siehe units.cpp)
 static int rangeIdx = 2;
 
 // Welche Seite gerade angezeigt wird
-enum Page { PAGE_MAIN, PAGE_SETTINGS };
+enum Page { PAGE_MAIN, PAGE_SETTINGS, PAGE_DETAIL };
 static Page page = PAGE_MAIN;
 static bool settingsDirty = true;
+static bool detailDirty = true;
+static uint32_t lastDetail = 0;
 
 // ---------- Zustand ----------
 static Lcd7*            lcd = nullptr;
@@ -125,13 +135,14 @@ static void rotPoint(float lx, float ly, float c, float s, int cx, int cy, int16
   oy = cy + (int16_t)lroundf(lx * s + ly * c);
 }
 
-static void drawPlane(Stripe& g, int cx, int cy, float hdgDeg, uint16_t col) {
+// k = Vergrößerung (1 = Radarsymbol)
+static void drawPlane(Stripe& g, int cx, int cy, float hdgDeg, uint16_t col, float k = 1.0f) {
   const float h = hdgDeg * DEG_TO_RAD;
   const float c = cosf(h), s = sinf(h);
 
   // Kursvektor: Linie in Flugrichtung
   int16_t vxp, vyp;
-  rotPoint(0, -34, c, s, cx, cy, vxp, vyp);
+  rotPoint(0, -34 * k, c, s, cx, cy, vxp, vyp);
   g.drawLine(cx, cy, vxp, vyp, col);
 
   // Umriss aus Dreiecken, die Nase zeigt bei Kurs 0 nach oben
@@ -144,9 +155,9 @@ static void drawPlane(Stripe& g, int cx, int cy, float hdgDeg, uint16_t col) {
   };
   for (const auto& t : T) {
     int16_t x0, y0, x1, y1, x2, y2;
-    rotPoint(t[0], t[1], c, s, cx, cy, x0, y0);
-    rotPoint(t[2], t[3], c, s, cx, cy, x1, y1);
-    rotPoint(t[4], t[5], c, s, cx, cy, x2, y2);
+    rotPoint(t[0] * k, t[1] * k, c, s, cx, cy, x0, y0);
+    rotPoint(t[2] * k, t[3] * k, c, s, cx, cy, x1, y1);
+    rotPoint(t[4] * k, t[5] * k, c, s, cx, cy, x2, y2);
     g.fillTriangle(x0, y0, x1, y1, x2, y2, col);
   }
 }
@@ -297,6 +308,7 @@ static void panelScene(Stripe& g) {
     const int i = order[r];
     const TrackView& a = view[i];
     const int y = ROW_Y + r * ROW_STEP;
+    if (!g.overlaps(y, ROW_H)) continue;
     const bool sel = (i == selIdx);
     const uint16_t aCol = altColor(a.alt);
 
@@ -325,6 +337,7 @@ static void panelScene(Stripe& g) {
   }
 
   // Detailkarte des ausgewählten Flugzeugs
+  if (!g.overlaps(CARD_Y, 92)) return;
   g.fillRoundRect(PANEL_X + 8, CARD_Y, PANEL_W - 16, 92, 8, COL_ROW);
   if (selIdx >= 0) {
     const TrackView& a = view[selIdx];
@@ -337,12 +350,12 @@ static void panelScene(Stripe& g) {
     g.setCursor(PANEL_X + 24, CARD_Y + 26);
     g.print(labelOf(a));
 
+    // Knopf "Details >": die ganze Karte ist antippbar, der Knopf zeigt nur, dass es mehr gibt
+    const int pillX = PANEL_X + PANEL_W - 16 - DET_PILL_W - 4;
+    g.fillRoundRect(pillX, CARD_Y + 8, DET_PILL_W, DET_PILL_H, 6, COL_ACCENT);
     g.setFont(&FreeSans9pt7b);
-    g.setTextColor(aCol);
-    const char* airline = airlineName(a.call);
-    char hexText[16];
-    if (!airline) { snprintf(hexText, sizeof(hexText), "Hex %s", a.hex); airline = hexText; }
-    printRight(g, PANEL_X + PANEL_W - 16, CARD_Y + 24, airline);
+    g.setTextColor(COL_BG);
+    printCentered(g, pillX + DET_PILL_W / 2, CARD_Y + 8 + DET_PILL_H / 2 + 5, "Details >");
 
     char altT[16], spdT[16], distT[16];
     fmtAltLong(altT, sizeof(altT), a.alt);
@@ -361,26 +374,40 @@ static void panelScene(Stripe& g) {
   }
 }
 
+// ---------- Schneller Seitenaufbau ----------
+// Jede Seite wird in Streifen gezeichnet und die Szene für jeden Streifen neu aufgerufen.
+// Damit das nicht langsam wird, wird alles übersprungen, was den aktuellen Streifen nicht berührt.
+// (Textzeilen: y ist die Grundlinie; die Zahlen decken Ober- und Unterlänge der Schrift ab.)
+static inline bool seen9 (Stripe& g, int baseline) { return g.overlaps(baseline - 18, 28); }   // FreeSans 9 pt
+static inline bool seen12(Stripe& g, int baseline) { return g.overlaps(baseline - 24, 36); }   // FreeSansBold 12 pt
+static inline bool seen18(Stripe& g, int baseline) { return g.overlaps(baseline - 34, 48); }   // FreeSansBold 18 pt
+
 // ---------- Zeichnen: Einstellungsseite ----------
 static void settingsScene(Stripe& g) {
   // Titel und Zurück-Button
-  g.setFont(&FreeSansBold12pt7b);
-  g.setTextColor(COL_TEXT);
-  g.setCursor(24, 42);
-  g.print("Einstellungen");
-
-  g.fillRoundRect(BACK_X, BACK_Y, BACK_W, BACK_H, 8, COL_BTN);
-  g.drawRoundRect(BACK_X, BACK_Y, BACK_W, BACK_H, 8, COL_RING);
-  printCentered(g, BACK_X + BACK_W / 2, BACK_Y + BACK_H / 2 + 7, "Zurueck");
-
-  g.drawFastHLine(24, 70, LCD_W - 48, COL_RING);
+  if (seen12(g, 42)) {
+    g.setFont(&FreeSansBold12pt7b);
+    g.setTextColor(COL_TEXT);
+    g.setCursor(24, 42);
+    g.print("Einstellungen");
+  }
+  if (g.overlaps(BACK_Y, BACK_H)) {
+    g.fillRoundRect(BACK_X, BACK_Y, BACK_W, BACK_H, 8, COL_BTN);
+    g.drawRoundRect(BACK_X, BACK_Y, BACK_W, BACK_H, 8, COL_RING);
+    g.setFont(&FreeSansBold12pt7b);
+    g.setTextColor(COL_TEXT);
+    printCentered(g, BACK_X + BACK_W / 2, BACK_Y + BACK_H / 2 + 7, "Zurueck");
+  }
+  if (g.overlaps(70, 1)) g.drawFastHLine(24, 70, LCD_W - 48, COL_RING);
 
   // Einheiten
-  g.setFont(&FreeSans9pt7b);
-  g.setTextColor(COL_DIM);
-  g.setCursor(24, UNIT_Y - 12);
-  g.print("Einheiten");
-  for (int i = 0; i < UNIT_SYSTEMS; i++) {
+  if (seen9(g, UNIT_Y - 12)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_DIM);
+    g.setCursor(24, UNIT_Y - 12);
+    g.print("Einheiten");
+  }
+  for (int i = 0; i < UNIT_SYSTEMS && g.overlaps(UNIT_Y, UNIT_H); i++) {
     const int x = UNIT_X + i * (UNIT_W + UNIT_GAP);
     const bool active = (unitsGet() == (UnitSystem)i);
     g.fillRoundRect(x, UNIT_Y, UNIT_W, UNIT_H, 10, active ? COL_ACCENT : COL_BTN);
@@ -398,24 +425,151 @@ static void settingsScene(Stripe& g) {
   fmtSpeed(s, sizeof(s), 450);
   fmtDistance(d, sizeof(d), 74.0f);
   snprintf(line, sizeof(line), "Vorschau:  %s   %s   %s", a, s, d);
-  g.setFont(&FreeSans9pt7b);
-  g.setTextColor(COL_TEXT);
-  g.setCursor(24, PREVIEW_Y);
-  g.print(line);
+  if (seen9(g, PREVIEW_Y)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_TEXT);
+    g.setCursor(24, PREVIEW_Y);
+    g.print(line);
+  }
 
   // Touch kalibrieren
-  g.setTextColor(COL_DIM);
-  g.setCursor(24, CALB_Y - 12);
-  g.print("Touch");
-  g.fillRoundRect(CALB_X, CALB_Y, CALB_W, CALB_H, 10, COL_BTN);
-  g.drawRoundRect(CALB_X, CALB_Y, CALB_W, CALB_H, 10, COL_RING);
+  if (seen9(g, CALB_Y - 12)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_DIM);
+    g.setCursor(24, CALB_Y - 12);
+    g.print("Touch");
+  }
+  if (g.overlaps(CALB_Y, CALB_H)) {
+    g.fillRoundRect(CALB_X, CALB_Y, CALB_W, CALB_H, 10, COL_BTN);
+    g.drawRoundRect(CALB_X, CALB_Y, CALB_W, CALB_H, 10, COL_RING);
+    g.setFont(&FreeSansBold12pt7b);
+    g.setTextColor(COL_TEXT);
+    printCentered(g, CALB_X + CALB_W / 2, CALB_Y + CALB_H / 2 + 7, "Touch kalibrieren");
+  }
+  if (seen9(g, CALB_Y + CALB_H + 28)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_DIM);
+    g.setCursor(24, CALB_Y + CALB_H + 28);
+    g.print("Bei ungenauem Touch: 5 Punkte nacheinander antippen.");
+  }
+}
+
+// ---------- Zeichnen: Detailseite eines Flugzeugs ----------
+static const char* compass8(float deg) {
+  static const char* const N[8] = {"N", "NO", "O", "SO", "S", "SW", "W", "NW"};
+  while (deg < 0) deg += 360.0f;
+  return N[((int)((deg + 22.5f) / 45.0f)) % 8];
+}
+
+// Eine Zelle: kleine Beschriftung, großer Wert, optional eine Zeile darunter
+static void detailCell(Stripe& g, int col, int row, const char* label, const char* value,
+                       const char* sub, uint16_t valueCol) {
+  const int x = DET_COL_X[col];
+  const int y = DET_ROW_Y0 + row * DET_ROW_STEP;
+  if (!g.overlaps(y - 18, DET_ROW_STEP)) return;       // die ganze Zelle liegt außerhalb dieses Streifens
+  if (seen9(g, y)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_DIM);
+    g.setCursor(x, y);
+    g.print(label);
+  }
+  if (seen18(g, y + 36)) {
+    g.setFont(&FreeSansBold18pt7b);
+    g.setTextColor(valueCol);
+    g.setCursor(x, y + 36);
+    g.print(value);
+  }
+  if (sub && sub[0] && seen9(g, y + 60)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_DIM);
+    g.setCursor(x, y + 60);
+    g.print(sub);
+  }
+}
+
+static void detailScene(Stripe& g) {
+  if (selIdx < 0) return;                          // Flugzeug weg: guiRender() schaltet gleich zurück
+  const TrackView& a = view[selIdx];
+  const uint16_t aCol = altColor(a.alt);
+
+  // Kopf: Callsign groß, Fluggesellschaft, ICAO-Hex
+  if (seen18(g, 52)) {
+    g.setFont(&FreeSansBold18pt7b);
+    g.setTextColor(aCol);
+    g.setCursor(24, 52);
+    g.print(labelOf(a));
+  }
+  if (seen12(g, 88)) {
+    const char* airline = airlineName(a.call);
+    g.setFont(&FreeSansBold12pt7b);
+    g.setTextColor(COL_TEXT);
+    g.setCursor(24, 88);
+    g.print(airline ? airline : "Fluggesellschaft unbekannt");
+  }
+  if (seen9(g, 112)) {
+    g.setFont(&FreeSans9pt7b);
+    g.setTextColor(COL_DIM);
+    g.setCursor(24, 112);
+    g.printf("ICAO-Hex: %s", a.hex);
+  }
+  if (g.overlaps(BACK_Y, BACK_H)) {
+    g.fillRoundRect(BACK_X, BACK_Y, BACK_W, BACK_H, 8, COL_BTN);
+    g.drawRoundRect(BACK_X, BACK_Y, BACK_W, BACK_H, 8, COL_RING);
+    g.setFont(&FreeSansBold12pt7b);
+    g.setTextColor(COL_TEXT);
+    printCentered(g, BACK_X + BACK_W / 2, BACK_Y + BACK_H / 2 + 7, "Zurueck");
+  }
+  if (g.overlaps(124, 1)) g.drawFastHLine(24, 124, LCD_W - 48, COL_RING);
+
+  // Werte
+  char v[24], sub[24];
+  fmtAltLong(v, sizeof(v), a.alt);
+  { const int fl = a.alt < 0 ? 0 : a.alt / 100; snprintf(sub, sizeof(sub), "FL%03d", fl > 999 ? 999 : fl); }
+  detailCell(g, 0, 0, "Hoehe", v, sub, aCol);
+
+  fmtSpeed(v, sizeof(v), a.spd);
+  detailCell(g, 1, 0, "Geschwindigkeit", v, a.spd > 0 ? "ueber Grund" : "unbekannt", COL_TEXT);
+
+  snprintf(v, sizeof(v), "%03d Grad", (int)lroundf(a.hdg) % 360);
+  detailCell(g, 0, 1, "Kurs", v, compass8(a.hdg), COL_TEXT);
+
+  fmtDistanceDec(v, sizeof(v), vd[selIdx]);
+  detailCell(g, 1, 1, "Entfernung", v, "vom Standort", COL_TEXT);
+
+  float brg = atan2f(vx[selIdx], vy[selIdx]) * 180.0f / 3.14159265f;   // Richtung vom Standort zum Flugzeug
+  if (brg < 0) brg += 360.0f;
+  snprintf(v, sizeof(v), "%03d Grad", (int)lroundf(brg) % 360);
+  detailCell(g, 0, 2, "Peilung", v, compass8(brg), COL_TEXT);
+
+  snprintf(v, sizeof(v), "%.1f s", a.ageS);
+  detailCell(g, 1, 2, "Alter der Position", v,
+             a.ageS < 3.0f ? "aktuell" : (a.ageS < TRACK_STALE_S ? "geschaetzt" : "veraltet"), COL_TEXT);
+
+  const float lat = HOME_LAT + vy[selIdx] / 111.0f;                        // gleiche Näherung wie geo.cpp
+  const float lon = HOME_LON + vx[selIdx] / (111.0f * cosf(HOME_LAT * DEG_TO_RAD));
+  snprintf(v, sizeof(v), "%.4f %c", fabsf(lat), lat >= 0 ? 'N' : 'S');
+  detailCell(g, 0, 3, "Breite", v, nullptr, COL_TEXT);
+  snprintf(v, sizeof(v), "%.4f %c", fabsf(lon), lon >= 0 ? 'O' : 'W');
+  detailCell(g, 1, 3, "Laenge", v, nullptr, COL_TEXT);
+
+  // Kompass mit dem Flugzeug in Flugrichtung (Norden oben)
+  if (!g.overlaps(COMPASS_CY - COMPASS_R - 2, 2 * COMPASS_R + 5)) return;
+  g.drawCircle(COMPASS_CX, COMPASS_CY, COMPASS_R, COL_RING);
+  g.drawCircle(COMPASS_CX, COMPASS_CY, COMPASS_R / 2, COL_RING2);
+  g.drawFastHLine(COMPASS_CX - COMPASS_R, COMPASS_CY, 2 * COMPASS_R, COL_RING2);
+  g.drawFastVLine(COMPASS_CX, COMPASS_CY - COMPASS_R, 2 * COMPASS_R, COL_RING2);
   g.setFont(&FreeSansBold12pt7b);
-  g.setTextColor(COL_TEXT);
-  printCentered(g, CALB_X + CALB_W / 2, CALB_Y + CALB_H / 2 + 7, "Touch kalibrieren");
-  g.setFont(&FreeSans9pt7b);
+  g.setTextColor(COL_ACCENT);
+  g.setCursor(COMPASS_CX - 8, COMPASS_CY - COMPASS_R + 26);
+  g.print("N");
   g.setTextColor(COL_DIM);
-  g.setCursor(24, CALB_Y + CALB_H + 28);
-  g.print("Bei ungenauem Touch: 5 Punkte nacheinander antippen.");
+  g.setCursor(COMPASS_CX - 7, COMPASS_CY + COMPASS_R - 10);
+  g.print("S");
+  g.setCursor(COMPASS_CX + COMPASS_R - 24, COMPASS_CY + 7);
+  g.print("O");
+  g.setCursor(COMPASS_CX - COMPASS_R + 10, COMPASS_CY + 7);
+  g.print("W");
+  drawPlane(g, COMPASS_CX, COMPASS_CY, a.hdg, aCol, 2.4f);
 }
 
 // ---------- Öffentliche Funktionen ----------
@@ -497,10 +651,23 @@ void guiTap(int x, int y) {
     settingsTap(x, y);
     return;
   }
+  if (page == PAGE_DETAIL) {
+    if (hit(x, y, BACK_X, BACK_Y, BACK_W, BACK_H)) {
+      page = PAGE_MAIN;
+      panelDirty = true;
+    }
+    return;
+  }
   // Einstellungs-Button
   if (hit(x, y, SET_BTN_X, SET_BTN_Y, SET_BTN_W, SET_BTN_H)) {
     page = PAGE_SETTINGS;
     settingsDirty = true;
+    return;
+  }
+  // Detailkarte antippen: Detailseite des gewählten Flugzeugs öffnen
+  if (selIdx >= 0 && hit(x, y, PANEL_X + 8, CARD_Y, PANEL_W - 16, 92)) {
+    page = PAGE_DETAIL;
+    detailDirty = true;
     return;
   }
   // Radius-Tasten
@@ -548,6 +715,20 @@ void guiRender() {
       settingsDirty = false;
     }
     return;
+  }
+
+  if (page == PAGE_DETAIL) {
+    if (selIdx < 0) {                            // Flugzeug nicht mehr da: zurück zum Radar
+      page = PAGE_MAIN;
+      panelDirty = true;
+    } else {
+      if (detailDirty || millis() - lastDetail > DETAIL_REFRESH_MS) {
+        lcd->render(0, 0, LCD_W, LCD_H, COL_BG, detailScene);
+        detailDirty = false;
+        lastDetail = millis();
+      }
+      return;
+    }
   }
 
   lcd->render(0, 0, RADAR_W, LCD_H, COL_BG, radarScene);

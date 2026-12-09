@@ -26,6 +26,7 @@ const char* unitsDistUnit();              // "km", "NM" oder "mi"
 
 // Texte für die Anzeige. buf braucht mindestens 16 Zeichen.
 void fmtDistance(char* buf, size_t n, float km);   // "74 km" / "40 NM" / "46 mi"
+void fmtDistanceDec(char* buf, size_t n, float km); // wie fmtDistance, mit einer Nachkommastelle: "74.3 km"
 void fmtAltShort(char* buf, size_t n, int ft);     // Liste: "FL350" (Luftfahrt) / "10670 m" / "35000 ft"
 void fmtAltLong(char* buf, size_t n, int ft);      // Detailkarte: "35000 ft" / "10670 m"
 void fmtSpeed(char* buf, size_t n, int kn);        // "450 kn" / "833 km/h" / "518 mph", "-" wenn unbekannt
