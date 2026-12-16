@@ -71,6 +71,9 @@ static bool simulateJson(char* buf, size_t len) {
 
 // ---------- Ethernet-Abruf vom Pi (W5500) ----------
 static bool ethReady = false;
+static bool piError  = false;   // Pi hat geantwortet, meldet aber selbst einen Fehler
+
+bool dataSourcePiReportedError() { return piError; }
 
 static bool ethStart() {
   pinMode(ETH_CS_PIN, OUTPUT);
@@ -118,6 +121,7 @@ static bool ethStart() {
 }
 
 static bool fetchEthernet(char* buf, size_t len) {
+  piError = false;
   if (!ethReady) ethReady = ethStart();
   if (!ethReady) return false;
   Ethernet.maintain();   // DHCP-Lease verlängern (läuft nach ca. 1 Stunde ab)
@@ -169,6 +173,7 @@ static bool fetchEthernet(char* buf, size_t len) {
   // Statuscode pruefen ("HTTP/1.0 200"): bei 503 meldet der Pi z. B. "readsb laeuft nicht"
   if (statusLen < 12 || atoi(statusLine + 9) != 200) {
     Serial.printf("Pi meldet Fehler: %s\n", statusLine);
+    piError = true;
     return false;
   }
   return true;
