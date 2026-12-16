@@ -27,8 +27,6 @@ void setup() {
 
   lcd.begin();
   lcd.fillRect(0, 0, LCD_W, LCD_H, 0x0000);
-  lcd.begin();
-  lcd.fillRect(0, 0, LCD_W, LCD_H, 0x0000);
   splashPlay(lcd);          // NEU: Startanimation (ca. 3 s)
   touchBegin(lcd);
   guiBegin(lcd);
