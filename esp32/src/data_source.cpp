@@ -88,6 +88,17 @@ static bool ethStart() {
   esp_read_mac(mac, ESP_MAC_WIFI_STA);
   mac[0] = (mac[0] & 0xFE) | 0x02;                // lokal verwaltete Unicast-MAC
 
+  #if ETH_USE_DHCP
+  // NEU: Adresse automatisch per DHCP holen (Schulnetz)
+  if (Ethernet.begin(mac, 8000, 4000) == 0) {      // max. 8 s warten
+    if (Ethernet.hardwareStatus() == EthernetNoHardware)
+      Serial.println("W5500 nicht gefunden - Verkabelung und ETH_CS_PIN pruefen");
+    else
+      Serial.println("DHCP fehlgeschlagen - Kabel und Netz pruefen");
+    return false;
+  }
+#else
+  // ALT: feste Adresse (Direktverbindung zum Pi)
   Ethernet.begin(mac, IPAddress(ETH_MY_IP), IPAddress(ETH_PI_IP),
                  IPAddress(ETH_PI_IP), IPAddress(ETH_MASK));
 
@@ -95,6 +106,7 @@ static bool ethStart() {
     Serial.println("W5500 nicht gefunden - Verkabelung und ETH_CS_PIN pruefen");
     return false;
   }
+#endif
   Serial.printf("W5500 gefunden, IP: %s\n", Ethernet.localIP().toString().c_str());
   return true;
 }
@@ -102,6 +114,7 @@ static bool ethStart() {
 static bool fetchEthernet(char* buf, size_t len) {
   if (!ethReady) ethReady = ethStart();
   if (!ethReady) return false;
+  Ethernet.maintain();   // DHCP-Lease verlängern (läuft nach ca. 1 Stunde ab)
 
   if (Ethernet.linkStatus() == LinkOFF) {
     Serial.println("Kein Netzwerkkabel erkannt");

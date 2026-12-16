@@ -34,6 +34,11 @@ constexpr bool USE_ETHERNET = true;     // true = W5500, false = WLAN
 constexpr int  ETH_CS_PIN   = 36;       // CS-Pin des W5500 (anpassen, falls du einen anderen nimmst)
 constexpr int  ETH_RST_PIN  = -1;       // -1 = RST nicht angeschlossen
 constexpr int  ETH_SCK = 12, ETH_MISO = 13, ETH_MOSI = 11;
-#define ETH_MY_IP  192,168,50,2         // IP des ESP32
-#define ETH_PI_IP  192,168,50,1         // IP des Pi (Ethernet-Port)
-#define ETH_MASK   255,255,255,0
+// 1 = Schulnetz (Adresse per DHCP), 0 = Direktverbindung zum Pi (feste Adresse)
+#define ETH_USE_DHCP 1
+
+#if ETH_USE_DHCP
+  #define ETH_PI_IP 172,16,17,5       // Pi im Schulnetz (eth0)
+#else
+  #define ETH_PI_IP 192,168,50,1      // Pi direkt am ESP32
+#endif

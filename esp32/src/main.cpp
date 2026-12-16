@@ -10,6 +10,7 @@
 #include "touch.h"
 #include "gui.h"
 #include "watchdog.h"
+#include "splash.h"
 
 static Lcd7             lcd;
 static AircraftSnapshot snap;          // lokale Kopie der aktuellen Daten
@@ -26,7 +27,10 @@ void setup() {
 
   lcd.begin();
   lcd.fillRect(0, 0, LCD_W, LCD_H, 0x0000);
-  touchBegin(lcd);        // lädt die Kalibrierung (oder startet sie beim ersten Mal)
+  lcd.begin();
+  lcd.fillRect(0, 0, LCD_W, LCD_H, 0x0000);
+  splashPlay(lcd);          // NEU: Startanimation (ca. 3 s)
+  touchBegin(lcd);
   guiBegin(lcd);
   networkTaskStart();     // WLAN verbinden und Daten holen, läuft im Hintergrund
   watchdogBegin(WDT_TIMEOUT_S);
