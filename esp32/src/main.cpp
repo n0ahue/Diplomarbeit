@@ -10,7 +10,7 @@
 #include "touch.h"
 #include "gui.h"
 #include "watchdog.h"
-#include "splash.h"
+#include "splash.h" 
 
 static Lcd7             lcd;
 static AircraftSnapshot snap;          // lokale Kopie der aktuellen Daten
