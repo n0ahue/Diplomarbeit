@@ -1,17 +1,26 @@
 #include "aircraft.h"
 #include <ArduinoJson.h>
 
-int parseAircraft(const char* json, Aircraft* out, int maxCount) {
-  // Filter: nur die Felder behalten, die wir wirklich brauchen (spart RAM)
-  JsonDocument filter;
-  JsonObject f = filter["data"].add<JsonObject>();
-  for (const char* k : {"hex", "call", "alt", "spd", "hdg", "lat", "lon", "age"}) {
-    f[k] = true;
+// Filter: nur die Felder behalten, die wir wirklich brauchen (spart RAM).
+// Wird nur einmal gebaut und danach wiederverwendet (vermeidet Heap-Fragmentierung,
+// weil nicht jede Sekunde Speicher neu angefordert und freigegeben wird).
+static JsonDocument& aircraftFilter() {
+  static JsonDocument filter;
+  static bool ready = false;
+  if (!ready) {
+    JsonObject f = filter["data"].add<JsonObject>();
+    for (const char* k : {"hex", "call", "alt", "spd", "hdg", "lat", "lon", "age"}) {
+      f[k] = true;
+    }
+    ready = true;
   }
+  return filter;
+}
 
+int parseAircraft(const char* json, Aircraft* out, int maxCount) {
   JsonDocument doc;
   DeserializationError err =
-      deserializeJson(doc, json, DeserializationOption::Filter(filter));
+      deserializeJson(doc, json, DeserializationOption::Filter(aircraftFilter()));
   if (err) {
     Serial.printf("JSON-Fehler: %s\n", err.c_str());
     return -1;
