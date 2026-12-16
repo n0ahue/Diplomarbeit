@@ -80,8 +80,14 @@ static bool ethStart() {
     digitalWrite(ETH_RST_PIN, LOW);  delay(50);
     digitalWrite(ETH_RST_PIN, HIGH); delay(200);
   }
-  // Gleicher Bus wie der Touch (SPI wird dort ebenfalls mit diesen Pins gestartet)
-  SPI.begin(ETH_SCK, ETH_MISO, ETH_MOSI, -1);
+  // Gleicher Bus wie der Touch (SPI wird dort ebenfalls mit diesen Pins gestartet).
+  // Nur beim ersten Mal starten: ein Neustart des Busses waehrend des Betriebs
+  // koennte den Touch stoeren.
+  static bool spiStarted = false;
+  if (!spiStarted) {
+    SPI.begin(ETH_SCK, ETH_MISO, ETH_MOSI, -1);
+    spiStarted = true;
+  }
   Ethernet.init(ETH_CS_PIN);
 
   uint8_t mac[6];
@@ -194,7 +200,15 @@ void dataSourceInit() {
 
 void dataSourceReset() {
   if (USE_SIMULATION || USE_SAMPLE_DATA) return;
-  if (USE_ETHERNET) { ethReady = false; return; }   // wird beim nächsten Abruf neu gestartet
+  if (USE_ETHERNET) {
+    // Alle Sockets des W5500 sauber schliessen, damit nach dem Neustart
+    // keine halb offenen Verbindungen (und deren Speicher) uebrig bleiben.
+    if (ethReady) {
+      for (uint8_t i = 0; i < MAX_SOCK_NUM; i++) EthernetClient(i).stop();
+    }
+    ethReady = false;                               // wird beim nächsten Abruf neu gestartet
+    return;
+  }
   WiFi.disconnect(true);
   delay(200);
   wifiConnect(10000);
