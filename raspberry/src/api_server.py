@@ -72,8 +72,11 @@ class ESP32RadarAPI(BaseHTTPRequestHandler):
     def do_GET(self):
         # Der ESP32 ruft http://<PI_IP>:8080/api/radar auf
         if self.path == '/api/radar':
-            json_data = json.dumps(get_compact_radar_data()).encode('utf-8')
-            self.send_response(200)
+            data = get_compact_radar_data()
+            json_data = json.dumps(data).encode('utf-8')
+            # Bei einem Fehler (z. B. readsb laeuft nicht) HTTP 503 statt 200 senden.
+            # Der JSON-Inhalt bleibt unveraendert.
+            self.send_response(503 if "error" in data else 200)
             self.send_header('Content-type', 'application/json')
             self.send_header('Content-Length', str(len(json_data)))
             self.send_header('Access-Control-Allow-Origin', '*')

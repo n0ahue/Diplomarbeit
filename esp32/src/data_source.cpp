@@ -133,6 +133,8 @@ static bool fetchEthernet(char* buf, size_t len) {
   const uint32_t t0 = millis();
   uint32_t last4 = 0;
   bool headerDone = false;
+  char statusLine[13] = {0};                       // Anfang der Antwort, z. B. "HTTP/1.0 200"
+  int  statusLen = 0;
   size_t n = 0;
   uint8_t chunk[256];                              // Blöcke statt Byte für Byte: schont den gemeinsamen SPI-Bus
   while ((c.connected() || c.available()) && millis() - t0 < 3000) {
@@ -143,6 +145,7 @@ static bool fetchEthernet(char* buf, size_t len) {
     for (int i = 0; i < got; i++) {
       const char ch = (char)chunk[i];
       if (!headerDone) {
+        if (statusLen < 12) statusLine[statusLen++] = ch;
         last4 = (last4 << 8) | (uint8_t)ch;
         if (last4 == 0x0D0A0D0Au) headerDone = true;   // Leerzeile = Ende der Header
       } else if (n < len - 1) {
@@ -155,6 +158,11 @@ static bool fetchEthernet(char* buf, size_t len) {
 
   if (!headerDone || n == 0 || buf[0] != '{') {
     Serial.println("Ungueltige Antwort vom Pi");
+    return false;
+  }
+  // Statuscode pruefen ("HTTP/1.0 200"): bei 503 meldet der Pi z. B. "readsb laeuft nicht"
+  if (statusLen < 12 || atoi(statusLine + 9) != 200) {
+    Serial.printf("Pi meldet Fehler: %s\n", statusLine);
     return false;
   }
   return true;
