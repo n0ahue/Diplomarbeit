@@ -1,6 +1,8 @@
 import json
 import os
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Pfad zur Flugzeug-Datei (Format wie readsb). Standard: readsb.
 # Mit der Umgebungsvariable ADSB_JSON laesst sich z. B. der eigene Decoder einstellen:
@@ -10,6 +12,23 @@ PORT = 8080
 
 # Flugzeuge, deren letzte Positionsmeldung älter ist, werden nicht mehr gesendet.
 MAX_AGE_S = 60.0
+
+# Ergebnis kurz zwischenspeichern: mehrere Anfragen kurz hintereinander
+# lesen und parsen die grosse Datei nicht jedes Mal neu.
+CACHE_S = 0.5
+_cache_lock = threading.Lock()
+_cache_time = 0.0
+_cache_data = None
+
+
+def get_cached_radar_data():
+    global _cache_time, _cache_data
+    with _cache_lock:
+        now = time.monotonic()
+        if _cache_data is None or now - _cache_time >= CACHE_S:
+            _cache_data = get_compact_radar_data()
+            _cache_time = now
+        return _cache_data
 
 
 def get_compact_radar_data():
@@ -72,8 +91,11 @@ class ESP32RadarAPI(BaseHTTPRequestHandler):
     def do_GET(self):
         # Der ESP32 ruft http://<PI_IP>:8080/api/radar auf
         if self.path == '/api/radar':
-            json_data = json.dumps(get_compact_radar_data()).encode('utf-8')
-            self.send_response(200)
+            data = get_cached_radar_data()
+            json_data = json.dumps(data).encode('utf-8')
+            # Bei einem Fehler (z. B. readsb laeuft nicht) HTTP 503 statt 200 senden.
+            # Der JSON-Inhalt bleibt unveraendert.
+            self.send_response(503 if "error" in data else 200)
             self.send_header('Content-type', 'application/json')
             self.send_header('Content-Length', str(len(json_data)))
             self.send_header('Access-Control-Allow-Origin', '*')
@@ -90,7 +112,7 @@ class ESP32RadarAPI(BaseHTTPRequestHandler):
 
 def main():
     server_address = ('0.0.0.0', PORT)
-    httpd = HTTPServer(server_address, ESP32RadarAPI)
+    httpd = ThreadingHTTPServer(server_address, ESP32RadarAPI)
     print("==================================================")
     print(f"API-Server für ESP32 gestartet auf Port {PORT}")
     print("==================================================")

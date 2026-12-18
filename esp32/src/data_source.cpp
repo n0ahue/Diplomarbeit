@@ -71,6 +71,9 @@ static bool simulateJson(char* buf, size_t len) {
 
 // ---------- Ethernet-Abruf vom Pi (W5500) ----------
 static bool ethReady = false;
+static bool piError  = false;   // Pi hat geantwortet, meldet aber selbst einen Fehler
+
+bool dataSourcePiReportedError() { return piError; }
 
 static bool ethStart() {
   pinMode(ETH_CS_PIN, OUTPUT);
@@ -80,8 +83,14 @@ static bool ethStart() {
     digitalWrite(ETH_RST_PIN, LOW);  delay(50);
     digitalWrite(ETH_RST_PIN, HIGH); delay(200);
   }
-  // Gleicher Bus wie der Touch (SPI wird dort ebenfalls mit diesen Pins gestartet)
-  SPI.begin(ETH_SCK, ETH_MISO, ETH_MOSI, -1);
+  // Gleicher Bus wie der Touch (SPI wird dort ebenfalls mit diesen Pins gestartet).
+  // Nur beim ersten Mal starten: ein Neustart des Busses waehrend des Betriebs
+  // koennte den Touch stoeren.
+  static bool spiStarted = false;
+  if (!spiStarted) {
+    SPI.begin(ETH_SCK, ETH_MISO, ETH_MOSI, -1);
+    spiStarted = true;
+  }
   Ethernet.init(ETH_CS_PIN);
 
   uint8_t mac[6];
@@ -112,6 +121,7 @@ static bool ethStart() {
 }
 
 static bool fetchEthernet(char* buf, size_t len) {
+  piError = false;
   if (!ethReady) ethReady = ethStart();
   if (!ethReady) return false;
   Ethernet.maintain();   // DHCP-Lease verlängern (läuft nach ca. 1 Stunde ab)
@@ -133,6 +143,8 @@ static bool fetchEthernet(char* buf, size_t len) {
   const uint32_t t0 = millis();
   uint32_t last4 = 0;
   bool headerDone = false;
+  char statusLine[13] = {0};                       // Anfang der Antwort, z. B. "HTTP/1.0 200"
+  int  statusLen = 0;
   size_t n = 0;
   uint8_t chunk[256];                              // Blöcke statt Byte für Byte: schont den gemeinsamen SPI-Bus
   while ((c.connected() || c.available()) && millis() - t0 < 3000) {
@@ -143,6 +155,7 @@ static bool fetchEthernet(char* buf, size_t len) {
     for (int i = 0; i < got; i++) {
       const char ch = (char)chunk[i];
       if (!headerDone) {
+        if (statusLen < 12) statusLine[statusLen++] = ch;
         last4 = (last4 << 8) | (uint8_t)ch;
         if (last4 == 0x0D0A0D0Au) headerDone = true;   // Leerzeile = Ende der Header
       } else if (n < len - 1) {
@@ -155,6 +168,12 @@ static bool fetchEthernet(char* buf, size_t len) {
 
   if (!headerDone || n == 0 || buf[0] != '{') {
     Serial.println("Ungueltige Antwort vom Pi");
+    return false;
+  }
+  // Statuscode pruefen ("HTTP/1.0 200"): bei 503 meldet der Pi z. B. "readsb laeuft nicht"
+  if (statusLen < 12 || atoi(statusLine + 9) != 200) {
+    Serial.printf("Pi meldet Fehler: %s\n", statusLine);
+    piError = true;
     return false;
   }
   return true;
@@ -186,7 +205,15 @@ void dataSourceInit() {
 
 void dataSourceReset() {
   if (USE_SIMULATION || USE_SAMPLE_DATA) return;
-  if (USE_ETHERNET) { ethReady = false; return; }   // wird beim nächsten Abruf neu gestartet
+  if (USE_ETHERNET) {
+    // Alle Sockets des W5500 sauber schliessen, damit nach dem Neustart
+    // keine halb offenen Verbindungen (und deren Speicher) uebrig bleiben.
+    if (ethReady) {
+      for (uint8_t i = 0; i < MAX_SOCK_NUM; i++) EthernetClient(i).stop();
+    }
+    ethReady = false;                               // wird beim nächsten Abruf neu gestartet
+    return;
+  }
   WiFi.disconnect(true);
   delay(200);
   wifiConnect(10000);

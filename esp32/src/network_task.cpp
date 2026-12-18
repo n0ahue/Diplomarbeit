@@ -21,6 +21,7 @@ static void networkTask(void*) {
   static char     jsonBuf[JSON_BUF_SIZE];   // static: liegt nicht auf dem Stack
   static Aircraft local[MAX_AC];
   int fails = 0;
+  int piFails = 0;   // Fehlversuche, bei denen der Pi selbst einen Fehler meldete
   int lastCount = -1;
 
   dataSourceInit();   // WLAN verbinden: darf hier ruhig dauern (noch nicht überwacht)
@@ -38,7 +39,18 @@ static void networkTask(void*) {
       if (n < 0) err = "JSON-Fehler";
     }
 
-    if (err) {
+    if (err && dataSourcePiReportedError()) {
+      // Pi ist erreichbar, aber readsb o. ae. laeuft nicht: Netzwerk ist in Ordnung,
+      // also weder neu verbinden noch den ESP32 neu starten.
+      fails = 0;
+      if (++piFails >= FAILS_BEFORE_ERROR) {
+        xSemaphoreTake(mutex, portMAX_DELAY);
+        shared.error = "Pi: readsb laeuft nicht";
+        shared.version++;
+        xSemaphoreGive(mutex);
+      }
+    } else if (err) {
+      piFails = 0;
       fails++;
       if (fails >= FAILS_BEFORE_ERROR) {
         xSemaphoreTake(mutex, portMAX_DELAY);
@@ -58,6 +70,7 @@ static void networkTask(void*) {
       }
     } else {
       fails = 0;
+      piFails = 0;
       xSemaphoreTake(mutex, portMAX_DELAY);
       memcpy(shared.ac, local, sizeof(Aircraft) * n);
       shared.count      = n;
